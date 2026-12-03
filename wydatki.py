@@ -25,7 +25,7 @@ st.markdown("""
 
 st.title("Wydatki")
 
-# --- OPTYMALIZACJA: POŁĄCZENIE I CACHOWANIE DANYCH ---
+# --- OPTYMALIZACJA: POŁĄCZENIE I CACHOWANIE + OBRÓBKA DANYCH ---
 @st.cache_resource
 def get_google_sheet():
     scopes = [
@@ -44,12 +44,23 @@ def fetch_data():
     try:
         worksheet = get_google_sheet()
         dane_surowe = worksheet.get_all_values()
-        if len(dane_surowe) > 1:
-            return pd.DataFrame(dane_surowe[1:], columns=dane_surowe[0])
-        elif len(dane_surowe) == 1:
-            return pd.DataFrame(columns=dane_surowe[0])
-        else:
+        if len(dane_surowe) <= 1:
             return pd.DataFrame()
+            
+        df = pd.DataFrame(dane_surowe[1:], columns=dane_surowe[0])
+        
+        if 'Kwota' in df.columns:
+            df['Kwota'] = df['Kwota'].astype(str).str.replace(',', '.').str.replace(' ', '').replace('', '0').astype(float)
+            df['Data_Full'] = pd.to_datetime(df['Data'], errors='coerce')
+            df['Data_Tylko'] = df['Data_Full'].dt.normalize()
+            df = df.dropna(subset=['Data_Full']).copy()
+            
+            if 'Typ' not in df.columns:
+                df['Typ'] = 'Wydatek'
+            else:
+                df['Typ'] = df['Typ'].replace('', 'Wydatek').fillna('Wydatek')
+            return df
+        return pd.DataFrame()
     except Exception as e:
         st.error(f"Błąd pobierania danych: {e}")
         return pd.DataFrame()
@@ -72,32 +83,24 @@ PALETA_KATEGORII = alt.Scale(
     range=["#e67e22", "#f1c40f", "#3498db", "#9b59b6", "#2ecc71", "#8B4513", "#7f8c8d", "#e74c3c", "#00cec9", "#95a5a6"]
 )
 
-# --- POBIERANIE I GLOBALNA OBRÓBKA DANYCH ---
-df = fetch_data()
-if not df.empty and 'Kwota' in df.columns:
-    df['Kwota'] = df['Kwota'].astype(str).str.replace(',', '.').str.replace(' ', '').replace('', '0').astype(float)
-    df['Data_Full'] = pd.to_datetime(df['Data'], errors='coerce')
-    df['Data_Tylko'] = df['Data_Full'].dt.normalize()
-    df = df.dropna(subset=['Data_Full']).copy()
-    if 'Typ' not in df.columns:
-        df['Typ'] = 'Wydatek'
-    else:
-        df['Typ'] = df['Typ'].replace('', 'Wydatek').fillna('Wydatek')
-else:
-    df = pd.DataFrame()
-
-# Definicja globalnych zmiennych czasu
 dzisiaj = pd.Timestamp.now(tz=ZoneInfo('Europe/Warsaw')).normalize().tz_localize(None)
 
 # ==========================================
-# GŁÓWNY INTERFEJS - ZAKŁADKI
+# NAWIGACJA (LAZY LOADING ZAMIAST TABS)
 # ==========================================
-tab1, tab2, tab3 = st.tabs(["📝 Wpis i Historia", "📊 Analiza Miesiąca", "📈 Trendy i Prognozy"])
+widok = st.segmented_control(
+    "Nawigacja",
+    ["📝 Wpis", "📊 Analiza", "📈 Trendy"],
+    default="📝 Wpis",
+    label_visibility="collapsed"
+)
+if widok is None:
+    widok = "📝 Wpis"
 
 # ------------------------------------------
-# ZAKŁADKA 1: WPIS I HISTORIA
+# WIDOK 1: WPIS I HISTORIA (ZERO API NA STARCIE)
 # ------------------------------------------
-with tab1:
+if widok == "📝 Wpis":
     typ_transakcji = st.radio("Rodzaj operacji:", ["Wydatek", "Wpływ"], horizontal=True)
 
     with st.form("expense_form", clear_on_submit=True):
@@ -131,8 +134,7 @@ with tab1:
                     timestamp = datetime.combine(nowa_data, obecny_czas).strftime("%Y-%m-%d %H:%M:%S")
                     worksheet.append_row([timestamp, kwota, kategoria, notatka, typ_transakcji])
                     st.success(f"Dodano {typ_transakcji.lower()}: {kwota} PLN -> {kategoria}")
-                    fetch_data.clear() 
-                    st.rerun()
+                    fetch_data.clear()
                 except Exception as e:
                     st.error(f"Coś gruchnęło: {e}")
             elif kategoria is None:
@@ -150,32 +152,38 @@ with tab1:
                 if len(wszystkie_dane) > 1:
                     worksheet.delete_rows(len(wszystkie_dane))
                     st.success("Ostatni wpis wyparował z bazy.")
-                    fetch_data.clear() 
-                    st.rerun() 
+                    fetch_data.clear()
                 else:
                     st.warning("Baza jest pusta (zostały same nagłówki).")
             except Exception as e:
                 st.error(f"Błąd przy usuwaniu: {e}")
     with col_btn2:
-        if st.button("Odśwież aplikację", use_container_width=True):
+        if st.button("Odśwież cache", use_container_width=True):
             fetch_data.clear()
-            st.rerun()
+            st.toast("Cache wyczyszczony!")
 
     st.divider()
-    st.markdown("**Historia operacji**")
-    if not df.empty:
-        dostepne_kolumny = [col for col in ['Data', 'Typ', 'Kategoria', 'Kwota', 'Notatka'] if col in df.columns]
-        df_disp = df[dostepne_kolumny].iloc[::-1].copy()
-        st.dataframe(df_disp.style.format({'Kwota': '{:.2f}'}), hide_index=True, use_container_width=True, height=450)
-    else:
-        st.info("Brak wpisów w bazie.")
+    if st.toggle("Pokaż historię operacji", value=False):
+        df = fetch_data()
+        if not df.empty:
+            dostepne_kolumny = [col for col in ['Data', 'Typ', 'Kategoria', 'Kwota', 'Notatka'] if col in df.columns]
+            df_disp = df[dostepne_kolumny].iloc[::-1].copy()
+            st.dataframe(df_disp.style.format({'Kwota': '{:.2f}'}), hide_index=True, use_container_width=True, height=450)
+        else:
+            st.info("Brak wpisów w bazie.")
 
 
 # ------------------------------------------
-# ZAKŁADKA 2: ANALIZA MIESIĄCA
+# WIDOK 2: ANALIZA MIESIĄCA (FRAGMENT)
 # ------------------------------------------
-with tab2:
-    if not df.empty:
+elif widok == "📊 Analiza":
+    @st.fragment
+    def render_analiza():
+        df = fetch_data()
+        if df.empty:
+            st.info("Dodaj pierwszą transakcję, żeby zobaczyć statystyki miesięczne.")
+            return
+
         if 'miesiac_offset' not in st.session_state: 
             st.session_state.miesiac_offset = 0
 
@@ -183,11 +191,11 @@ with tab2:
         with c1: 
             if st.button("Poprzedni", use_container_width=True): 
                 st.session_state.miesiac_offset -= 1
-                st.rerun()
+                st.rerun(scope="fragment")
         with c3:
             if st.button("Następny", use_container_width=True): 
                 st.session_state.miesiac_offset += 1
-                st.rerun()
+                st.rerun(scope="fragment")
 
         pierwszy_dzien_obecnego = dzisiaj.replace(day=1)
         aktywny_miesiac_start = pierwszy_dzien_obecnego + pd.DateOffset(months=st.session_state.miesiac_offset)
@@ -277,15 +285,21 @@ with tab2:
             st.altair_chart(bars_compare, use_container_width=True)
         else:
             st.info("Brak danych do porównania z poprzednim miesiącem.")
-    else:
-        st.info("Dodaj pierwszą transakcję, żeby zobaczyć statystyki miesięczne.")
+
+    render_analiza()
 
 
 # ------------------------------------------
-# ZAKŁADKA 3: TRENDY I PROGNOZY
+# WIDOK 3: TRENDY I PROGNOZY (FRAGMENT)
 # ------------------------------------------
-with tab3:
-    if not df.empty:
+elif widok == "📈 Trendy":
+    @st.fragment
+    def render_trendy():
+        df = fetch_data()
+        if df.empty:
+            st.info("Dodaj pierwszą transakcję, żeby zobaczyć trendy.")
+            return
+
         widok_wykresu = st.radio("Zmień zakres czasu:", ["Dzienny (ostatnie 30 dni)", "Tygodniowy (cała historia)", "Miesięczny (cała historia)"], horizontal=True)
 
         if widok_wykresu == "Dzienny (ostatnie 30 dni)":
@@ -391,7 +405,6 @@ with tab3:
             if not df_uzywki.empty:
                 srednia_uzywki = df_uzywki['Kwota'].sum() / max(1, liczba_miesiecy)
                 st.info(f"🚬 **Używki (Alkohol + Snusy):** Średnio wydajesz na nie **{srednia_uzywki:.2f} PLN** miesięcznie.")
-                
         else:
             st.info("Brak wydatków do podsumowania.")
 
@@ -453,10 +466,9 @@ with tab3:
                 )
 
                 st.altair_chart((bars_prog + line_prog).properties(height=350), use_container_width=True)
-                
             else:
                 st.info("Potrzebujesz co najmniej dwóch miesięcy historii (z wpisami), żeby wyliczyć sensowny trend miesięczny.")
         else:
             st.info("Brak danych do prognozy.")
-    else:
-        st.info("Dodaj pierwszą transakcję, żeby zobaczyć trendy.")
+
+    render_trendy()
