@@ -249,36 +249,10 @@ try:
             st.altair_chart(heatmap + text, use_container_width=True)
 
         st.divider()
-        st.subheader("Panel Główny")
         miesiac_temu = dzisiaj - pd.Timedelta(days=30)
-        dwa_miesiace_temu = dzisiaj - pd.Timedelta(days=60)
-        
         df_miesiac = df[df['Data'] >= miesiac_temu]
-        df_poprzedni_miesiac = df[(df['Data'] >= dwa_miesiace_temu) & (df['Data'] < miesiac_temu)]
 
         if not df_miesiac.empty:
-            total_etanol = df_miesiac['Czysty etanol [g]'].sum()
-            eq_kufle = int(round(total_etanol / 19.725, 0))
-            eq_shoty = int(round(total_etanol / 12.624, 0))
-            eq_flaszki = round(total_etanol / 315.6, 2)
-            
-            total_etanol_poprzedni = df_poprzedni_miesiac['Czysty etanol [g]'].sum() if not df_poprzedni_miesiac.empty else 0
-            eq_kufle_poprzednie = int(round(total_etanol_poprzedni / 19.725, 0))
-            eq_shoty_poprzednie = int(round(total_etanol_poprzedni / 12.624, 0))
-            eq_flaszki_poprzednie = round(total_etanol_poprzedni / 315.6, 2)
-            
-            delta_kufle = eq_kufle - eq_kufle_poprzednie
-            delta_shoty = eq_shoty - eq_shoty_poprzednie
-            delta_flaszki = round(eq_flaszki - eq_flaszki_poprzednie, 2)
-            
-            st.markdown("**Alkohol wypity w ostatnich 30 dniach w przeliczeniu na:**")
-            kpi1, kpi2, kpi3 = st.columns(3)
-            kpi1.metric(label="Puszki piwa (5%)", value=eq_kufle, delta=int(delta_kufle), delta_color="inverse")
-            kpi2.metric(label="Shoty wódki (40ml)", value=eq_shoty, delta=int(delta_shoty), delta_color="inverse")
-            kpi3.metric(label="Litry wódki (40%)", value=eq_flaszki, delta=float(delta_flaszki), delta_color="inverse")
-            
-            st.divider()
-            
             widok_wykresu = st.radio("Zmień widok trendu:", ["Dzienny (ostatnie 30 dni)", "Tygodniowy (cała historia)", "Miesięczny (cała historia)"], horizontal=True)
             st.write("")
             
