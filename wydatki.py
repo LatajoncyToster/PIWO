@@ -90,7 +90,7 @@ dzisiaj = pd.Timestamp.now(tz=ZoneInfo('Europe/Warsaw')).normalize().tz_localize
 # ==========================================
 widok = st.segmented_control(
     "Nawigacja",
-    ["📝 Wpis", "📊 Analiza", "📈 Trendy"],
+    ["📝 Wpis", "📅 Ten miesiąc", "📊 Wszystkie"],
     default="📝 Wpis",
     label_visibility="collapsed"
 )
@@ -174,11 +174,11 @@ if widok == "📝 Wpis":
 
 
 # ------------------------------------------
-# WIDOK 2: ANALIZA MIESIĄCA (FRAGMENT)
+# WIDOK 2: AKTUALNY MIESIĄC (FRAGMENT)
 # ------------------------------------------
-elif widok == "📊 Analiza":
+elif widok == "📅 Ten miesiąc":
     @st.fragment
-    def render_analiza():
+    def render_miesiac():
         df = fetch_data()
         if df.empty:
             st.info("Dodaj pierwszą transakcję, żeby zobaczyć statystyki miesięczne.")
@@ -246,12 +246,14 @@ elif widok == "📊 Analiza":
 
         st.divider()
         st.markdown(f"**Porównanie wydatków: {nazwa_miesiaca} vs {nazwa_poprzedniego} vs Średnia**")
+
+        ukryj_stale = st.toggle("Ukryj KOSZTY STAŁE (lepsza skala dla reszty)", value=False)
         
         df_wybrany_wyd_copy = df_wybrany_wydatki.copy()
-        df_wybrany_wyd_copy['Okres'] = 'Wybrany miesiąc'
+        df_wybrany_wyd_copy['Okres'] = nazwa_miesiaca
         
         df_poprzedni_wyd_copy = df_poprzedni[df_poprzedni['Typ'] == 'Wydatek'].copy()
-        df_poprzedni_wyd_copy['Okres'] = 'Poprzedni miesiąc'
+        df_poprzedni_wyd_copy['Okres'] = nazwa_poprzedniego
         
         df_wydatki_wszystkie = df[df['Typ'] == 'Wydatek'].copy()
         liczba_miesiecy = df['Data_Tylko'].dt.to_period('M').nunique() if not df.empty else 1
@@ -259,119 +261,126 @@ elif widok == "📊 Analiza":
         if not df_wydatki_wszystkie.empty:
             df_srednia_porownanie = df_wydatki_wszystkie.groupby('Kategoria')['Kwota'].sum().reset_index()
             df_srednia_porownanie['Kwota'] = df_srednia_porownanie['Kwota'] / max(1, liczba_miesiecy)
-            df_srednia_porownanie['Okres'] = 'Średnia historyczna'
+            df_srednia_porownanie['Okres'] = 'Średnia'
         else:
             df_srednia_porownanie = pd.DataFrame(columns=['Kategoria', 'Kwota', 'Okres'])
             
-        df_porownanie = pd.concat([df_srednia_porownanie, df_poprzedni_wyd_copy, df_wybrany_wyd_copy])
+        df_porownanie = pd.concat([df_srednia_porownanie, df_poprzedni_wyd_copy, df_wybrany_wyd_copy], ignore_index=True)
+
+        if ukryj_stale and not df_porownanie.empty:
+            df_porownanie = df_porownanie[df_porownanie['Kategoria'] != 'KOSZTY STAŁE'].copy()
         
         if not df_porownanie.empty:
             df_porownanie_grouped = df_porownanie.groupby(['Okres', 'Kategoria'])['Kwota'].sum().reset_index()
             
-            sort_porownanie = df_wybrany_wyd_copy.groupby('Kategoria')['Kwota'].sum().sort_values(ascending=False).index.tolist()
+            df_sort_base = df_wybrany_wyd_copy[df_wybrany_wyd_copy['Kategoria'] != 'KOSZTY STAŁE'] if ukryj_stale else df_wybrany_wyd_copy
+            sort_porownanie = df_sort_base.groupby('Kategoria')['Kwota'].sum().sort_values(ascending=False).index.tolist()
             missing_cats = [c for c in df_porownanie_grouped['Kategoria'].unique() if c not in sort_porownanie]
             sort_porownanie.extend(missing_cats)
             
-            okres_kolejnosc = ['Średnia historyczna', 'Poprzedni miesiąc', 'Wybrany miesiąc']
-            okres_kolory = ['#bdc3c7', '#7f8c8d', '#3498db']
+            okres_kolejnosc = [nazwa_miesiaca, nazwa_poprzedniego, 'Średnia']
+            okres_kolory = ['#38bdf8', '#94a3b8', '#f59e0b']
+            wysokosc_porownania = max(360, len(sort_porownanie) * 52)
             
-            bars_compare = alt.Chart(df_porownanie_grouped).mark_bar(size=10).encode(
-                x=alt.X('Kategoria:N', sort=sort_porownanie, title=None, axis=alt.Axis(labelAngle=-45)),
-                xOffset=alt.XOffset('Okres:N', sort=okres_kolejnosc),
-                y=alt.Y('Kwota:Q', title='PLN'),
-                color=alt.Color('Okres:N', scale=alt.Scale(domain=okres_kolejnosc, range=okres_kolory), legend=alt.Legend(title=None, orient="bottom", columns=2)),
-                tooltip=[alt.Tooltip('Kategoria:N', title='Kategoria'), alt.Tooltip('Okres:N', title='Okres'), alt.Tooltip('Kwota:Q', title='PLN', format='.2f')]
-            ).properties(height=380)
+            bars_compare = alt.Chart(df_porownanie_grouped).mark_bar(cornerRadiusEnd=3).encode(
+                y=alt.Y(
+                    'Kategoria:N',
+                    sort=sort_porownanie,
+                    title=None,
+                    scale=alt.Scale(paddingInner=0.25),
+                    axis=alt.Axis(labelOverlap=False, labelLimit=180)
+                ),
+                yOffset=alt.YOffset('Okres:N', sort=okres_kolejnosc, scale=alt.Scale(domain=okres_kolejnosc)),
+                x=alt.X('Kwota:Q', title='PLN'),
+                color=alt.Color(
+                    'Okres:N',
+                    scale=alt.Scale(domain=okres_kolejnosc, range=okres_kolory),
+                    sort=okres_kolejnosc,
+                    legend=alt.Legend(title=None, orient='top')
+                ),
+                tooltip=[
+                    alt.Tooltip('Kategoria:N', title='Kategoria'),
+                    alt.Tooltip('Okres:N', title='Okres'),
+                    alt.Tooltip('Kwota:Q', title='PLN', format='.2f')
+                ]
+            ).properties(height=wysokosc_porownania)
             st.altair_chart(bars_compare, use_container_width=True)
         else:
             st.info("Brak danych do porównania z poprzednim miesiącem.")
 
-    render_analiza()
+    render_miesiac()
 
 
 # ------------------------------------------
-# WIDOK 3: TRENDY I PROGNOZY (FRAGMENT)
+# WIDOK 3: WSZYSTKIE WYDATKI / CAŁA HISTORIA (FRAGMENT)
 # ------------------------------------------
-elif widok == "📈 Trendy":
+elif widok == "📊 Wszystkie":
     @st.fragment
-    def render_trendy():
+    def render_wszystkie():
         df = fetch_data()
         if df.empty:
-            st.info("Dodaj pierwszą transakcję, żeby zobaczyć trendy.")
+            st.info("Dodaj pierwszą transakcję, żeby zobaczyć podsumowanie całości.")
             return
 
-        widok_wykresu = st.radio("Zmień zakres czasu:", ["Dzienny (ostatnie 30 dni)", "Tygodniowy (cała historia)", "Miesięczny (cała historia)"], horizontal=True)
-
-        if widok_wykresu == "Dzienny (ostatnie 30 dni)":
-            start_date = dzisiaj - pd.Timedelta(days=30)
-            df_trend = df[df['Data_Tylko'] >= start_date].copy()
-            df_trend['Okres'] = df_trend['Data_Tylko']
-            x_format = '%d.%m'
-            x_title = 'Data'
-            wygładzanie_span = 14
-        elif widok_wykresu == "Tygodniowy (cała historia)":
-            df_trend = df.copy()
-            df_trend['Okres'] = df_trend['Data_Tylko'] - pd.to_timedelta(df_trend['Data_Tylko'].dt.dayofweek, unit='D')
-            x_format = '%d.%m.%Y'
-            x_title = 'Tydzień (od poniedziałku)'
-            wygładzanie_span = 4
-        else:
-            df_trend = df.copy()
-            df_trend['Okres'] = df_trend['Data_Tylko'] - pd.to_timedelta(df_trend['Data_Tylko'].dt.day - 1, unit='D')
-            x_format = '%m.%Y'
-            x_title = 'Miesiąc'
-            wygładzanie_span = 3
-
-        if not df_trend.empty:
-            df_cf = df_trend.copy()
-            df_cf['Wartość'] = df_cf.apply(lambda x: x['Kwota'] if x['Typ'] == 'Wpływ' else -x['Kwota'], axis=1)
-            df_cf_grouped = df_cf.groupby(['Okres', 'Typ'])['Wartość'].sum().reset_index()
-            
-            df_kat = df_trend[df_trend['Typ'] == 'Wydatek'].copy()
-            df_kat_grouped = df_kat.groupby(['Okres', 'Kategoria'])['Kwota'].sum().reset_index()
-
-            if widok_wykresu == "Dzienny (ostatnie 30 dni)":
-                full_range = pd.date_range(start=start_date, end=dzisiaj, freq='D')
-                empty_cf = pd.DataFrame({'Okres': full_range, 'Typ': 'Wpływ', 'Wartość': 0})
-                df_cf_grouped = pd.concat([df_cf_grouped, empty_cf]).groupby(['Okres', 'Typ'])['Wartość'].sum().reset_index()
-                
-                empty_kat = pd.DataFrame({'Okres': full_range, 'Kategoria': 'INNE', 'Kwota': 0})
-                df_kat_grouped = pd.concat([df_kat_grouped, empty_kat]).groupby(['Okres', 'Kategoria'])['Kwota'].sum().reset_index()
-
-            st.write("")
-            st.markdown("**Cashflow (Wpływy vs Wydatki)**")
-            bars_cf = alt.Chart(df_cf_grouped).mark_bar(size=12).encode(
-                x=alt.X('yearmonthdate(Okres):O', title=x_title, axis=alt.Axis(format=x_format, labelAngle=-90)),
-                y=alt.Y('Wartość:Q', title='PLN'),
-                color=alt.Color('Typ:N', scale=alt.Scale(domain=['Wpływ', 'Wydatek'], range=['#2ecc71', '#e74c3c']), legend=alt.Legend(title=None, orient="bottom")),
-                tooltip=[alt.Tooltip('Okres:T', format=x_format, title='Okres'), alt.Tooltip('Typ:N', title='Rodzaj'), alt.Tooltip('Wartość:Q', title='PLN', format='.2f')]
-            )
-            st.altair_chart(bars_cf, use_container_width=True)
-
-            st.write("")
-            st.markdown("**Struktura wydatków w czasie**")
-            if not df_kat_grouped.empty and df_kat_grouped['Kwota'].sum() > 0:
-                bars_kat = alt.Chart(df_kat_grouped).mark_bar().encode(
-                    x=alt.X('yearmonthdate(Okres):O', title=x_title, axis=alt.Axis(format=x_format, labelAngle=-90)),
-                    y=alt.Y('Kwota:Q', title='PLN'),
-                    color=alt.Color('Kategoria:N', scale=PALETA_KATEGORII, legend=alt.Legend(title=None, orient="bottom", columns=2)),
-                    tooltip=[alt.Tooltip('Okres:T', format=x_format, title='Okres'), alt.Tooltip('Kategoria:N', title='Kategoria'), alt.Tooltip('Kwota:Q', title='PLN', format='.2f')]
-                )
-                
-                df_line = df_kat_grouped.groupby('Okres')['Kwota'].sum().reset_index()
-                df_line['Trend'] = df_line['Kwota'].ewm(span=wygładzanie_span, adjust=False).mean()
-                line_kat = alt.Chart(df_line).mark_line(color='#3498db', size=3, interpolate='monotone').encode(
-                    x=alt.X('yearmonthdate(Okres):O'),
-                    y=alt.Y('Trend:Q')
-                )
-                st.altair_chart((bars_kat + line_kat).properties(height=380), use_container_width=True)
-            else:
-                st.info("Brak wydatków w tym widoku.")
-        else:
-            st.info("Brak danych w historii.")
-
         df_wydatki_wszystkie = df[df['Typ'] == 'Wydatek'].copy()
-        liczba_miesiecy = df['Data_Tylko'].dt.to_period('M').nunique() if not df.empty else 1
+        df_wplywy_wszystkie = df[df['Typ'] == 'Wpływ'].copy()
+        liczba_miesiecy = df['Data_Tylko'].dt.to_period('M').nunique()
+
+        suma_wydatkow_all = df_wydatki_wszystkie['Kwota'].sum()
+        suma_wplywow_all = df_wplywy_wszystkie['Kwota'].sum()
+        bilans_all = suma_wplywow_all - suma_wydatkow_all
+        data_min = df['Data_Tylko'].min().strftime('%d.%m.%Y')
+        data_max = df['Data_Tylko'].max().strftime('%d.%m.%Y')
+
+        st.caption(f"Cała historia: {data_min} – {data_max} ({liczba_miesiecy} msc)")
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Bilans całkowity", f"{bilans_all:.2f} PLN")
+        m2.metric("Wpływy łącznie", f"{suma_wplywow_all:.2f} PLN")
+        m3.metric("Wydatki łącznie", f"{suma_wydatkow_all:.2f} PLN")
+
+        st.divider()
+
+        df_trend = df.copy()
+        df_trend['Okres'] = df_trend['Data_Tylko'] - pd.to_timedelta(df_trend['Data_Tylko'].dt.day - 1, unit='D')
+        x_format = '%m.%Y'
+        x_title = 'Miesiąc'
+        wygładzanie_span = 3
+
+        df_cf = df_trend.copy()
+        df_cf['Wartość'] = df_cf.apply(lambda x: x['Kwota'] if x['Typ'] == 'Wpływ' else -x['Kwota'], axis=1)
+        df_cf_grouped = df_cf.groupby(['Okres', 'Typ'])['Wartość'].sum().reset_index()
+        
+        df_kat = df_trend[df_trend['Typ'] == 'Wydatek'].copy()
+        df_kat_grouped = df_kat.groupby(['Okres', 'Kategoria'])['Kwota'].sum().reset_index()
+
+        st.markdown("**Cashflow (Wpływy vs Wydatki)**")
+        bars_cf = alt.Chart(df_cf_grouped).mark_bar(size=20).encode(
+            x=alt.X('yearmonth(Okres):O', title=x_title, axis=alt.Axis(format=x_format, labelAngle=-45)),
+            y=alt.Y('Wartość:Q', title='PLN'),
+            color=alt.Color('Typ:N', scale=alt.Scale(domain=['Wpływ', 'Wydatek'], range=['#2ecc71', '#e74c3c']), legend=alt.Legend(title=None, orient="bottom")),
+            tooltip=[alt.Tooltip('Okres:T', format=x_format, title='Miesiąc'), alt.Tooltip('Typ:N', title='Rodzaj'), alt.Tooltip('Wartość:Q', title='PLN', format='.2f')]
+        )
+        st.altair_chart(bars_cf, use_container_width=True)
+
+        st.write("")
+        st.markdown("**Struktura wydatków w czasie**")
+        if not df_kat_grouped.empty and df_kat_grouped['Kwota'].sum() > 0:
+            bars_kat = alt.Chart(df_kat_grouped).mark_bar(size=20).encode(
+                x=alt.X('yearmonth(Okres):O', title=x_title, axis=alt.Axis(format=x_format, labelAngle=-45)),
+                y=alt.Y('Kwota:Q', title='PLN'),
+                color=alt.Color('Kategoria:N', scale=PALETA_KATEGORII, legend=alt.Legend(title=None, orient="bottom", columns=2)),
+                tooltip=[alt.Tooltip('Okres:T', format=x_format, title='Miesiąc'), alt.Tooltip('Kategoria:N', title='Kategoria'), alt.Tooltip('Kwota:Q', title='PLN', format='.2f')]
+            )
+            
+            df_line = df_kat_grouped.groupby('Okres')['Kwota'].sum().reset_index()
+            df_line['Trend'] = df_line['Kwota'].ewm(span=wygładzanie_span, adjust=False).mean()
+            line_kat = alt.Chart(df_line).mark_line(color='#3498db', size=3, interpolate='monotone').encode(
+                x=alt.X('yearmonth(Okres):O'),
+                y=alt.Y('Trend:Q')
+            )
+            st.altair_chart((bars_kat + line_kat).properties(height=380), use_container_width=True)
+        else:
+            st.info("Brak wydatków w tym widoku.")
 
         st.divider()
         st.markdown("**Średnie miesięczne wydatki wg kategorii (cała historia)**")
@@ -387,7 +396,11 @@ elif widok == "📈 Trendy":
                 x=alt.X('Średnia:Q', title='Średnio PLN / miesiąc', axis=alt.Axis(labels=False, ticks=False)),
                 y=alt.Y('Kategoria:N', sort=sort_order_srednie, title=None),
                 color=alt.Color('Kategoria:N', scale=PALETA_KATEGORII, legend=None),
-                tooltip=[alt.Tooltip('Kategoria:N', title='Kategoria'), alt.Tooltip('Średnia:Q', title='Średnio (PLN/msc)', format='.2f')]
+                tooltip=[
+                    alt.Tooltip('Kategoria:N', title='Kategoria'),
+                    alt.Tooltip('Średnia:Q', title='Średnio (PLN/msc)', format='.2f'),
+                    alt.Tooltip('Kwota:Q', title='Łącznie (PLN)', format='.2f')
+                ]
             )
             
             text_avg = bars_avg.mark_text(
@@ -403,8 +416,9 @@ elif widok == "📈 Trendy":
             
             df_uzywki = df_wydatki_wszystkie[df_wydatki_wszystkie['Kategoria'].isin(['ALKOHOL', 'SNUSY'])]
             if not df_uzywki.empty:
-                srednia_uzywki = df_uzywki['Kwota'].sum() / max(1, liczba_miesiecy)
-                st.info(f"🚬 **Używki (Alkohol + Snusy):** Średnio wydajesz na nie **{srednia_uzywki:.2f} PLN** miesięcznie.")
+                suma_uzywki = df_uzywki['Kwota'].sum()
+                srednia_uzywki = suma_uzywki / max(1, liczba_miesiecy)
+                st.info(f"🚬 **Używki (Alkohol + Snusy):** Średnio wydajesz na nie **{srednia_uzywki:.2f} PLN** miesięcznie (łącznie **{suma_uzywki:.2f} PLN**).")
         else:
             st.info("Brak wydatków do podsumowania.")
 
@@ -471,4 +485,4 @@ elif widok == "📈 Trendy":
         else:
             st.info("Brak danych do prognozy.")
 
-    render_trendy()
+    render_wszystkie()
