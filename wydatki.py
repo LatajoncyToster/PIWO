@@ -54,11 +54,14 @@ def fetch_data():
             df['Data_Full'] = pd.to_datetime(df['Data'], errors='coerce')
             df['Data_Tylko'] = df['Data_Full'].dt.normalize()
             df = df.dropna(subset=['Data_Full']).copy()
+
+            if 'Kategoria' in df.columns:
+                df['Kategoria'] = df['Kategoria'].fillna('').astype(str).str.strip()
             
             if 'Typ' not in df.columns:
                 df['Typ'] = 'Wydatek'
             else:
-                df['Typ'] = df['Typ'].replace('', 'Wydatek').fillna('Wydatek')
+                df['Typ'] = df['Typ'].fillna('Wydatek').astype(str).str.strip().replace('', 'Wydatek')
             return df
         return pd.DataFrame()
     except Exception as e:
@@ -84,6 +87,7 @@ PALETA_KATEGORII = alt.Scale(
 )
 
 dzisiaj = pd.Timestamp.now(tz=ZoneInfo('Europe/Warsaw')).normalize().tz_localize(None)
+KAUCJA_START = pd.Timestamp("2027-01-01")
 
 # ==========================================
 # NAWIGACJA (LAZY LOADING ZAMIAST TABS)
@@ -308,6 +312,20 @@ elif widok == "📅 Ten miesiąc":
         else:
             st.info("Brak danych do porównania z poprzednim miesiącem.")
 
+        if aktywny_miesiac_start >= KAUCJA_START:
+            st.divider()
+            st.markdown("**Kaucje w tym miesiącu**")
+            k_wyd_m = df_wybrany_wydatki[df_wybrany_wydatki['Kategoria'] == 'KAUCJA']['Kwota'].sum()
+            k_zwr_m = df_wybrany_wplywy[df_wybrany_wplywy['Kategoria'] == 'ZWROT KAUCJI']['Kwota'].sum()
+            if k_wyd_m == 0 and k_zwr_m == 0:
+                st.info("Brak operacji kaucjowych w tym miesiącu.")
+            else:
+                k_bil_m = k_zwr_m - k_wyd_m
+                km1, km2, km3 = st.columns(3)
+                km1.metric("Wydane", f"{k_wyd_m:.2f} PLN")
+                km2.metric("Odzyskane", f"{k_zwr_m:.2f} PLN")
+                km3.metric("Bilans kaucji", f"{k_bil_m:.2f} PLN")
+
     render_miesiac()
 
 
@@ -421,6 +439,83 @@ elif widok == "📊 Wszystkie":
                 st.info(f"🚬 **Używki (Alkohol + Snusy):** Średnio wydajesz na nie **{srednia_uzywki:.2f} PLN** miesięcznie (łącznie **{suma_uzywki:.2f} PLN**).")
         else:
             st.info("Brak wydatków do podsumowania.")
+
+        # --- PODSUMOWANIE KAUCJI (OD 01.01.2027) ---
+        st.divider()
+        st.markdown("**Podsumowanie kaucji (od 01.01.2027)**")
+
+        df_kaucja_all = df[df['Data_Tylko'] >= KAUCJA_START].copy()
+        df_kaucja_wyd = df_kaucja_all[(df_kaucja_all['Typ'] == 'Wydatek') & (df_kaucja_all['Kategoria'] == 'KAUCJA')].copy()
+        df_kaucja_zwr = df_kaucja_all[(df_kaucja_all['Typ'] == 'Wpływ') & (df_kaucja_all['Kategoria'] == 'ZWROT KAUCJI')].copy()
+
+        df_kaucja_przed = df[df['Data_Tylko'] < KAUCJA_START]
+        n_wyd_przed = len(df_kaucja_przed[(df_kaucja_przed['Typ'] == 'Wydatek') & (df_kaucja_przed['Kategoria'] == 'KAUCJA')])
+        n_zwr_przed = len(df_kaucja_przed[(df_kaucja_przed['Typ'] == 'Wpływ') & (df_kaucja_przed['Kategoria'] == 'ZWROT KAUCJI')])
+
+        if df_kaucja_wyd.empty and df_kaucja_zwr.empty:
+            if dzisiaj < KAUCJA_START:
+                st.info("Podsumowanie kaucji startuje od 01.01.2027 — wcześniejsze wpisy nie są tu wliczane.")
+            else:
+                st.info("Brak wpisów KAUCJA lub ZWROT KAUCJI od 01.01.2027.")
+        else:
+            zaplacono_kaucje = df_kaucja_wyd['Kwota'].sum()
+            odzyskano_kaucje = df_kaucja_zwr['Kwota'].sum()
+            saldo_kaucji = odzyskano_kaucje - zaplacono_kaucje
+
+            k1, k2, k3 = st.columns(3)
+            k1.metric("Wydane kaucje", f"{zaplacono_kaucje:.2f} PLN")
+            k2.metric("Odzyskane kaucje", f"{odzyskano_kaucje:.2f} PLN")
+            k3.metric("Bilans kaucji", f"{saldo_kaucji:.2f} PLN")
+
+            if zaplacono_kaucje > 0:
+                zwrot_pct = (odzyskano_kaucje / zaplacono_kaucje) * 100
+                st.progress(
+                    min(max(odzyskano_kaucje / zaplacono_kaucje, 0.0), 1.0),
+                    text=f"Odzyskano {odzyskano_kaucje:.2f} / {zaplacono_kaucje:.2f} PLN ({zwrot_pct:.1f}%)"
+                )
+
+            czesci_k = []
+            if not df_kaucja_wyd.empty:
+                df_k_wyd_m = df_kaucja_wyd.copy()
+                df_k_wyd_m['Miesiąc'] = df_k_wyd_m['Data_Tylko'] - pd.to_timedelta(df_k_wyd_m['Data_Tylko'].dt.day - 1, unit='D')
+                df_k_wyd_m['Rodzaj'] = 'Wydane (KAUCJA)'
+                czesci_k.append(df_k_wyd_m)
+            if not df_kaucja_zwr.empty:
+                df_k_zwr_m = df_kaucja_zwr.copy()
+                df_k_zwr_m['Miesiąc'] = df_k_zwr_m['Data_Tylko'] - pd.to_timedelta(df_k_zwr_m['Data_Tylko'].dt.day - 1, unit='D')
+                df_k_zwr_m['Rodzaj'] = 'Odzyskane (ZWROT KAUCJI)'
+                czesci_k.append(df_k_zwr_m)
+
+            df_k_wykres = pd.concat(czesci_k, ignore_index=True)
+            df_k_grouped = df_k_wykres.groupby(['Miesiąc', 'Rodzaj']).agg(
+                Kwota=('Kwota', 'sum'),
+                Liczba=('Kwota', 'count')
+            ).reset_index()
+
+            k_kolejnosc = ['Wydane (KAUCJA)', 'Odzyskane (ZWROT KAUCJI)']
+            k_kolory = ['#e74c3c', '#2ecc71']
+
+            bars_kaucja = alt.Chart(df_k_grouped).mark_bar(cornerRadiusEnd=3).encode(
+                x=alt.X('yearmonth(Miesiąc):O', title='Miesiąc', axis=alt.Axis(format='%m.%Y', labelAngle=-45)),
+                xOffset=alt.XOffset('Rodzaj:N', sort=k_kolejnosc, scale=alt.Scale(domain=k_kolejnosc)),
+                y=alt.Y('Kwota:Q', title='PLN'),
+                color=alt.Color(
+                    'Rodzaj:N',
+                    scale=alt.Scale(domain=k_kolejnosc, range=k_kolory),
+                    sort=k_kolejnosc,
+                    legend=alt.Legend(title=None, orient='top')
+                ),
+                tooltip=[
+                    alt.Tooltip('Miesiąc:T', format='%m.%Y', title='Miesiąc'),
+                    alt.Tooltip('Rodzaj:N', title='Rodzaj'),
+                    alt.Tooltip('Kwota:Q', title='PLN', format='.2f'),
+                    alt.Tooltip('Liczba:Q', title='Liczba wpisów')
+                ]
+            ).properties(height=280)
+            st.altair_chart(bars_kaucja, use_container_width=True)
+
+        if n_wyd_przed + n_zwr_przed > 0:
+            st.caption(f"Pominięto wpisy sprzed 01.01.2027: {n_wyd_przed} wyd., {n_zwr_przed} zwr.")
 
         st.divider()
         st.markdown("**Prognoza wydatków na kolejne miesiące**")
